@@ -137,7 +137,7 @@ export function Dashboard({
               </h3>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-              Only metadata (filename, size, row count) is saved locally — uploaded file contents are never persisted without consent.
+              Open <strong>My Files</strong> anytime to access your previously uploaded CSV &amp; Excel files and their statistical analysis reports.
             </p>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {recentDatasets.map((entry) => (

@@ -1,5 +1,6 @@
 import Papa from 'papaparse';
-import type { DataRow, Dataset } from '../types';
+import * as XLSX from 'xlsx';
+import type { DataRow, Dataset, FileKind } from '../types';
 
 export const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
 export const MAX_ROW_COUNT = 250_000;
@@ -10,7 +11,9 @@ export interface ParseCsvResult {
   warnings: string[];
 }
 
-const ALLOWED_EXTENSIONS = ['.csv', '.tsv'];
+const CSV_EXTENSIONS = ['.csv', '.tsv'];
+const EXCEL_EXTENSIONS = ['.xlsx', '.xls'];
+const ALLOWED_EXTENSIONS = [...CSV_EXTENSIONS, ...EXCEL_EXTENSIONS];
 const ALLOWED_MIME_TYPES = [
   'text/csv',
   'text/plain',
@@ -18,7 +21,15 @@ const ALLOWED_MIME_TYPES = [
   'application/csv',
   'application/vnd.ms-excel',
   'application/x-csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/octet-stream',
 ];
+
+export function detectFileKind(fileName: string): FileKind {
+  const lower = fileName.toLowerCase();
+  if (EXCEL_EXTENSIONS.some((ext) => lower.endsWith(ext))) return 'excel';
+  return 'csv';
+}
 
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -41,15 +52,15 @@ export function validateCsvFile(file: File): string | null {
   const hasValidMime = !file.type || ALLOWED_MIME_TYPES.includes(file.type.toLowerCase());
 
   if (!hasValidExtension) {
-    return `Unsupported file format ("${file.name}"). Please upload a .csv file.`;
+    return `Unsupported file format ("${file.name}"). Please upload a .csv, .xlsx, or .xls file.`;
   }
 
   if (!hasValidMime && file.type) {
-    return `Invalid file MIME type (${file.type}). Only standard CSV files are supported.`;
+    return `Invalid file MIME type (${file.type}). Only CSV and Excel (.xlsx / .xls) files are supported.`;
   }
 
   if (file.size === 0) {
-    return 'The selected file is empty (0 bytes). Please choose a CSV file with data.';
+    return 'The selected file is empty (0 bytes). Please choose a file with data.';
   }
 
   if (file.size > MAX_FILE_SIZE_BYTES) {
@@ -241,6 +252,7 @@ export function parseCsvString(
     metadata: {
       id: generateDatasetId(),
       fileName: meta.fileName,
+      fileKind: 'csv',
       fileSize: meta.fileSize,
       uploadedAt: new Date().toISOString(),
       isSample: Boolean(meta.isSample),
@@ -258,10 +270,128 @@ export function parseCsvString(
   return { dataset, warnings };
 }
 
+export async function parseExcelFile(file: File): Promise<ParseCsvResult> {
+  const warnings: string[] = [];
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+
+  if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+    throw new Error('This Excel workbook contains no readable worksheets.');
+  }
+
+  const sheetName = workbook.SheetNames[0];
+  if (workbook.SheetNames.length > 1) {
+    warnings.push(
+      `Workbook contains ${workbook.SheetNames.length} sheets. Loaded the first sheet ("${sheetName}").`
+    );
+  }
+
+  const sheet = workbook.Sheets[sheetName];
+  const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
+    raw: false,
+    defval: '',
+    blankrows: true,
+  });
+
+  if (!rawRows || rawRows.length === 0) {
+    throw new Error(`Worksheet "${sheetName}" is empty.`);
+  }
+
+  const stringRows: string[][] = rawRows.map((r) =>
+    Array.isArray(r) ? r.map((cell) => (cell === null || cell === undefined ? '' : String(cell))) : []
+  );
+
+  // Drop trailing completely empty rows exported by Excel formatting ranges
+  while (stringRows.length > 0 && stringRows[stringRows.length - 1].every((c) => c.trim() === '')) {
+    stringRows.pop();
+  }
+
+  if (stringRows.length === 0) {
+    throw new Error(`Worksheet "${sheetName}" contains only blank rows.`);
+  }
+
+  const maxCols = stringRows.reduce((m, r) => Math.max(m, r.length), 0);
+  if (maxCols === 0) {
+    throw new Error(`Worksheet "${sheetName}" has no columns.`);
+  }
+
+  const firstRow = Array.from({ length: maxCols }, (_, i) => stringRows[0][i] ?? '');
+  let headers: string[];
+  let dataStartIndex = 1;
+  let hadMissingHeaders = false;
+
+  if (looksLikeHeaderlessRow(firstRow)) {
+    hadMissingHeaders = true;
+    headers = Array.from({ length: maxCols }, (_, i) => `Column_${i + 1}`);
+    dataStartIndex = 0;
+    warnings.push(
+      'Header row appeared missing or numeric. Generic column names (Column_1, Column_2, …) were generated automatically.'
+    );
+  } else {
+    const headerInfo = makeUniqueHeaders(firstRow);
+    headers = headerInfo.headers;
+    hadMissingHeaders = headerInfo.hadMissingHeaders;
+    if (headerInfo.hadMissingHeaders) {
+      warnings.push('One or more blank Excel headers were automatically named (e.g., Column_1).');
+    }
+    if (headerInfo.renamedCount > 0) {
+      warnings.push(`${headerInfo.renamedCount} duplicate Excel header(s) were renamed with suffixes.`);
+    }
+  }
+
+  const dataRowsRaw = stringRows.slice(dataStartIndex);
+  if (dataRowsRaw.length === 0) {
+    throw new Error(`Worksheet "${sheetName}" contains headers but no data rows.`);
+  }
+
+  if (dataRowsRaw.length > MAX_ROW_COUNT) {
+    throw new Error(
+      `This worksheet has ${dataRowsRaw.length.toLocaleString()} rows, exceeding the limit of ${MAX_ROW_COUNT.toLocaleString()} rows.`
+    );
+  }
+
+  let inconsistentRowCount = 0;
+  const rows: DataRow[] = dataRowsRaw.map((rawRow) => {
+    if (rawRow.length !== headers.length) inconsistentRowCount++;
+    const obj: DataRow = {};
+    for (let i = 0; i < headers.length; i++) {
+      obj[headers[i]] = rawRow[i] ?? '';
+    }
+    return obj;
+  });
+
+  const dataset: Dataset = {
+    metadata: {
+      id: generateDatasetId(),
+      fileName: file.name,
+      fileKind: 'excel',
+      sheetName,
+      fileSize: file.size,
+      uploadedAt: new Date().toISOString(),
+      isSample: false,
+      delimiter: 'Excel',
+      rowCount: rows.length,
+      columnCount: headers.length,
+      warnings,
+      hadMissingHeaders,
+      inconsistentRowCount,
+    },
+    headers,
+    rows,
+  };
+
+  return { dataset, warnings };
+}
+
 export async function parseCsvFile(file: File): Promise<ParseCsvResult> {
   const validationError = validateCsvFile(file);
   if (validationError) {
     throw new Error(validationError);
+  }
+
+  if (detectFileKind(file.name) === 'excel') {
+    return parseExcelFile(file);
   }
 
   const rawText = await file.text();

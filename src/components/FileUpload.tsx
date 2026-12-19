@@ -84,7 +84,7 @@ export function FileUpload({
         <input
           ref={inputRef}
           type="file"
-          accept=".csv,.tsv,text/csv"
+          accept=".csv,.tsv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
           onChange={handleInputChange}
           className="hidden"
           aria-hidden="true"
@@ -114,11 +114,11 @@ export function FileUpload({
               </div>
               <p className={`mt-3 font-semibold text-slate-900 dark:text-white ${compact ? 'text-sm' : 'text-base'}`}>
                 {currentDataset
-                  ? 'Drop a new CSV file to replace the active dataset'
-                  : 'Drag and drop your CSV file here'}
+                  ? 'Drop a CSV or Excel file to upload & save to your library'
+                  : 'Drag and drop your CSV or Excel file here'}
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                or <span className="font-medium text-blue-600 dark:text-blue-400 underline underline-offset-2">browse from your computer</span> · Supports .csv up to {formatFileSize(MAX_FILE_SIZE_BYTES)} · Processed privately in your browser
+                or <span className="font-medium text-blue-600 dark:text-blue-400 underline underline-offset-2">browse from your computer</span> · Supports .csv, .xlsx, .xls up to {formatFileSize(MAX_FILE_SIZE_BYTES)} · Saved privately in your browser library
               </p>
 
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
@@ -131,7 +131,7 @@ export function FileUpload({
                   className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 transition-colors"
                 >
                   <FileSpreadsheet className="h-4 w-4" />
-                  Select CSV File
+                  Select CSV / Excel
                 </button>
                 <button
                   type="button"

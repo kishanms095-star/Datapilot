@@ -1,15 +1,18 @@
 import {
   LayoutDashboard,
+  FolderOpen,
   Table2,
   BarChart3,
   ShieldCheck,
+  Shield,
   Download,
   Settings,
   X,
   Database,
   Sparkles,
+  LogOut,
 } from 'lucide-react';
-import type { Dataset, PageId } from '../types';
+import type { Dataset, PageId, SafeUser } from '../types';
 import { formatFileSize } from '../utils/csvParser';
 
 interface SidebarProps {
@@ -19,19 +22,25 @@ interface SidebarProps {
   onClose: () => void;
   dataset: Dataset | null;
   issueCount: number;
+  savedFileCount: number;
   hasCleaningChanges: boolean;
+  currentUser: SafeUser;
+  onLogout: () => void;
 }
 
 const NAV_ITEMS: Array<{
   id: PageId;
   label: string;
   icon: typeof LayoutDashboard;
+  adminOnly?: boolean;
 }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'files', label: 'My Files', icon: FolderOpen },
   { id: 'explorer', label: 'Data Explorer', icon: Table2 },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
   { id: 'quality', label: 'Data Quality', icon: ShieldCheck },
   { id: 'export', label: 'Export Reports', icon: Download },
+  { id: 'admin', label: 'Admin Panel', icon: Shield, adminOnly: true },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -42,12 +51,19 @@ export function Sidebar({
   onClose,
   dataset,
   issueCount,
+  savedFileCount,
   hasCleaningChanges,
+  currentUser,
+  onLogout,
 }: SidebarProps) {
   const handleSelect = (id: PageId) => {
     onNavigate(id);
     onClose();
   };
+
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => !item.adminOnly || currentUser.role === 'admin'
+  );
 
   return (
     <>
@@ -100,7 +116,7 @@ export function Sidebar({
           <div className="px-3 pb-2 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
             Workspace
           </div>
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = activePage === item.id;
             return (
@@ -112,17 +128,30 @@ export function Sidebar({
                 className={`w-full flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
                   isActive
                     ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                    : item.adminOnly
+                      ? 'text-emerald-300 hover:bg-slate-800/80 hover:text-emerald-200'
+                      : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
                 }`}
               >
                 <span className="flex items-center gap-3">
                   <Icon
                     className={`h-[18px] w-[18px] ${
-                      isActive ? 'text-white' : 'text-slate-400'
+                      isActive ? 'text-white' : item.adminOnly ? 'text-emerald-400' : 'text-slate-400'
                     }`}
                   />
                   {item.label}
                 </span>
+                {item.id === 'files' && savedFileCount > 0 && (
+                  <span
+                    className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {savedFileCount}
+                  </span>
+                )}
                 {item.id === 'quality' && dataset && issueCount > 0 && (
                   <span
                     className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -173,8 +202,31 @@ export function Sidebar({
               No dataset loaded yet. Upload a CSV or explore with sample data.
             </div>
           )}
-          <div className="mt-3 px-1 text-[10.5px] text-slate-500">
-            Local browser processing · No server uploads
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-lg bg-slate-800/50 px-2.5 py-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-xs font-medium text-white">
+                  {currentUser.displayName}
+                </span>
+                {currentUser.role === 'admin' && (
+                  <span className="shrink-0 rounded bg-emerald-500/20 px-1 py-0 text-[9px] font-bold uppercase text-emerald-300">
+                    Admin
+                  </span>
+                )}
+              </div>
+              <div className="truncate text-[10.5px] text-slate-400" title={currentUser.email}>
+                {currentUser.email}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Sign out"
+              aria-label="Sign out"
+              className="shrink-0 rounded-md p-1.5 text-slate-400 hover:bg-slate-700 hover:text-white transition-colors"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
           </div>
         </div>
       </aside>

@@ -1,10 +1,80 @@
 export type PageId =
   | 'overview'
+  | 'files'
   | 'explorer'
   | 'analytics'
   | 'quality'
   | 'export'
+  | 'admin'
   | 'settings';
+
+export type UserRole = 'admin' | 'user';
+
+export interface UserAccount {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  passwordHash: string;
+  salt: string;
+  createdAt: string;
+  lastLoginAt: string | null;
+  loginCount: number;
+}
+
+export interface SafeUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  createdAt: string;
+  lastLoginAt: string | null;
+  loginCount: number;
+}
+
+export type LoginEventType =
+  | 'login_success'
+  | 'login_failed'
+  | 'signup'
+  | 'admin_setup'
+  | 'logout';
+
+export interface LoginEvent {
+  id: string;
+  userId: string | null;
+  email: string;
+  role: UserRole | 'unknown';
+  eventType: LoginEventType;
+  timestamp: string;
+  userAgent: string;
+  note?: string;
+}
+
+export type FileKind = 'csv' | 'excel';
+
+export interface StoredDatasetRecord {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  fileName: string;
+  fileKind: FileKind;
+  sheetName?: string;
+  fileSize: number;
+  rowCount: number;
+  columnCount: number;
+  qualityScore: number;
+  qualityStatus: QualityScoreBreakdown['status'];
+  missingCells: number;
+  duplicateRowCount: number;
+  numericColumnCount: number;
+  uploadedAt: string;
+  updatedAt: string;
+  isSample: boolean;
+  originalDataset: Dataset;
+  workingDataset: Dataset;
+  cleaningLog: CleaningLogEntry[];
+  typeOverrides: ColumnTypeOverrides;
+}
 
 export type ColumnDataType =
   | 'numeric'
@@ -19,6 +89,8 @@ export type DataRow = Record<string, string>;
 export interface DatasetMetadata {
   id: string;
   fileName: string;
+  fileKind?: FileKind;
+  sheetName?: string;
   fileSize: number;
   uploadedAt: string;
   isSample: boolean;

@@ -4,10 +4,11 @@ import {
   Upload,
   Sun,
   Moon,
-  User,
+  LogOut,
   FileSpreadsheet,
+  Shield,
 } from 'lucide-react';
-import type { Dataset, PageId } from '../types';
+import type { Dataset, PageId, SafeUser } from '../types';
 
 interface HeaderProps {
   activePage: PageId;
@@ -19,12 +20,18 @@ interface HeaderProps {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onUploadClick: () => void;
+  currentUser: SafeUser;
+  onLogout: () => void;
 }
 
 const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
   overview: {
     title: 'Overview Dashboard',
     subtitle: 'Turn Raw Data Into Smart Decisions.',
+  },
+  files: {
+    title: 'My Uploaded Files',
+    subtitle: 'View previously uploaded CSV & Excel files and their statistical reports.',
   },
   explorer: {
     title: 'Data Explorer',
@@ -42,9 +49,13 @@ const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
     title: 'Export Reports',
     subtitle: 'Download original, cleaned, or filtered datasets and reports.',
   },
+  admin: {
+    title: 'Admin Console',
+    subtitle: 'Monitor registered users, login history, and uploaded files.',
+  },
   settings: {
     title: 'Settings',
-    subtitle: 'Workspace preferences, display options, and session history.',
+    subtitle: 'Account security, display preferences, and storage details.',
   },
 };
 
@@ -58,6 +69,8 @@ export function Header({
   theme,
   onToggleTheme,
   onUploadClick,
+  currentUser,
+  onLogout,
 }: HeaderProps) {
   const info = PAGE_TITLES[activePage];
 
@@ -141,11 +154,26 @@ export function Header({
         </button>
 
         <div
-          title="Local Browser Workspace (No account required)"
-          className="hidden sm:flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+          title={`${currentUser.email} (${currentUser.role})`}
+          className={`hidden sm:flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium ${
+            currentUser.role === 'admin'
+              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+              : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+          }`}
         >
-          <User className="h-4 w-4" />
+          {currentUser.role === 'admin' && <Shield className="h-3.5 w-3.5" />}
+          <span className="max-w-[110px] truncate">{currentUser.displayName}</span>
         </div>
+
+        <button
+          type="button"
+          onClick={onLogout}
+          title="Sign out"
+          aria-label="Sign out"
+          className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 transition-colors"
+        >
+          <LogOut className="h-4 w-4" />
+        </button>
       </div>
     </header>
   );

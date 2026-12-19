@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import type {
   CleaningLogEntry,
   ColumnDataType,
@@ -9,10 +10,12 @@ import type {
   FilterState,
   PageId,
   RecentDatasetEntry,
+  SafeUser,
+  StoredDatasetRecord,
   ToastMessage,
   UserPreferences,
 } from './types';
-import { parseCsvFile } from './utils/csvParser';
+import { detectFileKind, parseCsvFile } from './utils/csvParser';
 import { analyzeDataset } from './utils/dataAnalyzer';
 import {
   fillMissingValues,
@@ -29,15 +32,24 @@ import {
   openPrintableReport,
 } from './utils/csvExporter';
 import { loadSampleDataset } from './utils/sampleData';
+import { hasAdminAccount, logoutUser, restoreSession } from './utils/authService';
+import {
+  deleteStoredDataset,
+  getStoredDatasetsByOwner,
+  saveStoredDataset,
+} from './utils/database';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { ToastContainer } from './components/Toast';
 import { applyFiltersAndSort } from './components/DataTable';
+import { LoginPage } from './pages/LoginPage';
 import { Dashboard } from './pages/Dashboard';
+import { MyFilesPage } from './pages/MyFilesPage';
 import { DataExplorer } from './pages/DataExplorer';
 import { Analytics } from './pages/Analytics';
 import { DataQualityPage } from './pages/DataQualityPage';
 import { ExportReports } from './pages/ExportReports';
+import { AdminPanel } from './pages/AdminPanel';
 import { Settings } from './pages/Settings';
 
 const PREFS_KEY = 'datapilot_preferences_v1';
@@ -82,9 +94,51 @@ function createDefaultFilter(rowsPerPage: number): FilterState {
   };
 }
 
+function buildStoredRecord(
+  user: SafeUser,
+  originalDataset: Dataset,
+  workingDataset: Dataset,
+  cleaningLog: CleaningLogEntry[],
+  typeOverrides: ColumnTypeOverrides
+): StoredDatasetRecord {
+  const result = analyzeDataset(workingDataset, typeOverrides);
+  return {
+    id: originalDataset.metadata.id,
+    ownerId: user.id,
+    ownerEmail: user.email,
+    fileName: originalDataset.metadata.fileName,
+    fileKind: originalDataset.metadata.fileKind ?? detectFileKind(originalDataset.metadata.fileName),
+    sheetName: originalDataset.metadata.sheetName,
+    fileSize: originalDataset.metadata.fileSize,
+    rowCount: workingDataset.rows.length,
+    columnCount: workingDataset.headers.length,
+    qualityScore: result.qualityScore.overall,
+    qualityStatus: result.qualityScore.status,
+    missingCells: result.missingCells,
+    duplicateRowCount: result.duplicateRowCount,
+    numericColumnCount: result.numericColumns.length,
+    uploadedAt: originalDataset.metadata.uploadedAt,
+    updatedAt: new Date().toISOString(),
+    isSample: originalDataset.metadata.isSample,
+    originalDataset,
+    workingDataset,
+    cleaningLog,
+    typeOverrides,
+  };
+}
+
 export function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(loadPreferences);
   const [recentDatasets, setRecentDatasets] = useState<RecentDatasetEntry[]>(loadRecentHistory);
+
+  // Auth state
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<SafeUser | null>(null);
+  const [hasAdmin, setHasAdmin] = useState(false);
+
+  // Saved datasets library (per-user IndexedDB records)
+  const [savedRecords, setSavedRecords] = useState<StoredDatasetRecord[]>([]);
+
   const [activePage, setActivePage] = useState<PageId>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -118,6 +172,39 @@ export function App() {
     }
   }, [preferences]);
 
+  // Restore session & check admin existence on startup
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [sessionUser, adminExists] = await Promise.all([
+          restoreSession(),
+          hasAdminAccount(),
+        ]);
+        if (!active) return;
+        setHasAdmin(adminExists);
+        if (sessionUser) {
+          setCurrentUser(sessionUser);
+          const records = await getStoredDatasetsByOwner(sessionUser.id);
+          if (!active) return;
+          setSavedRecords(records);
+          if (records.length > 0) {
+            const latest = records[0];
+            setOriginalDataset(latest.originalDataset);
+            setWorkingDataset(latest.workingDataset);
+            setCleaningLog(latest.cleaningLog);
+            setTypeOverrides(latest.typeOverrides);
+          }
+        }
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const addToast = useCallback(
     (type: ToastMessage['type'], title: string, description?: string) => {
       const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -132,6 +219,34 @@ export function App() {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const refreshSavedRecords = useCallback(async (userId: string) => {
+    try {
+      const records = await getStoredDatasetsByOwner(userId);
+      setSavedRecords(records);
+    } catch {
+      // Ignore read errors
+    }
+  }, []);
+
+  const persistDatasetToLibrary = useCallback(
+    async (
+      user: SafeUser,
+      orig: Dataset,
+      work: Dataset,
+      log: CleaningLogEntry[],
+      overrides: ColumnTypeOverrides
+    ) => {
+      try {
+        const record = buildStoredRecord(user, orig, work, log, overrides);
+        await saveStoredDataset(record);
+        await refreshSavedRecords(user.id);
+      } catch {
+        addToast('warning', 'Library save skipped', 'Browser storage limit reached or unavailable.');
+      }
+    },
+    [refreshSavedRecords, addToast]
+  );
 
   const recordRecentMetadata = useCallback(
     (dataset: Dataset, qualityScore: number) => {
@@ -160,6 +275,55 @@ export function App() {
     },
     [preferences.maxRecentHistory]
   );
+
+  const handleAuthenticated = useCallback(
+    async (user: SafeUser, isNewAdmin?: boolean) => {
+      setCurrentUser(user);
+      if (isNewAdmin || user.role === 'admin') {
+        setHasAdmin(true);
+      }
+      const records = await getStoredDatasetsByOwner(user.id);
+      setSavedRecords(records);
+      if (records.length > 0) {
+        const latest = records[0];
+        setOriginalDataset(latest.originalDataset);
+        setWorkingDataset(latest.workingDataset);
+        setCleaningLog(latest.cleaningLog);
+        setTypeOverrides(latest.typeOverrides);
+      } else {
+        setOriginalDataset(null);
+        setWorkingDataset(null);
+        setCleaningLog([]);
+        setTypeOverrides({});
+      }
+      setActivePage(isNewAdmin ? 'admin' : 'overview');
+      addToast(
+        'success',
+        isNewAdmin ? 'Admin account configured' : `Welcome back, ${user.displayName}`,
+        isNewAdmin
+          ? 'You can monitor all logins, users, and uploaded files in the Admin Panel.'
+          : records.length > 0
+            ? `Restored ${records.length} saved file(s) from your library.`
+            : 'Upload a CSV or Excel file to begin analyzing.'
+      );
+    },
+    [addToast]
+  );
+
+  const handleLogout = useCallback(async () => {
+    if (currentUser) {
+      await logoutUser(currentUser);
+    }
+    setCurrentUser(null);
+    setSavedRecords([]);
+    setOriginalDataset(null);
+    setWorkingDataset(null);
+    setCleaningLog([]);
+    setTypeOverrides({});
+    setActivePage('overview');
+    setUploadError(null);
+    addToast('info', 'Signed out');
+  }, [currentUser, addToast]);
 
   // Memoized statistical analysis of working copy
   const analysis = useMemo(() => {
@@ -192,8 +356,51 @@ export function App() {
       setFilterState(createDefaultFilter(preferences.defaultRowsPerPage));
       setUploadError(null);
       recordRecentMetadata(dataset, initialAnalysis.qualityScore.overall);
+      if (currentUser) {
+        void persistDatasetToLibrary(currentUser, dataset, dataset, [], {});
+      }
     },
-    [preferences.defaultRowsPerPage, recordRecentMetadata]
+    [preferences.defaultRowsPerPage, recordRecentMetadata, currentUser, persistDatasetToLibrary]
+  );
+
+  const handleOpenSavedRecord = useCallback(
+    (record: StoredDatasetRecord, goToAnalytics = false) => {
+      setOriginalDataset(record.originalDataset);
+      setWorkingDataset(record.workingDataset);
+      setCleaningLog(record.cleaningLog);
+      setTypeOverrides(record.typeOverrides);
+      setFilterState(createDefaultFilter(preferences.defaultRowsPerPage));
+      setUploadError(null);
+      setActivePage(goToAnalytics ? 'analytics' : 'overview');
+      addToast('info', `Opened "${record.fileName}"`, goToAnalytics ? 'Viewing statistical analysis report.' : 'Dataset loaded.');
+    },
+    [preferences.defaultRowsPerPage, addToast]
+  );
+
+  const handleDownloadSavedRecordReport = useCallback(
+    (record: StoredDatasetRecord) => {
+      const recAnalysis = analyzeDataset(record.workingDataset, record.typeOverrides);
+      downloadSummaryReportHtml(record.workingDataset, recAnalysis, record.cleaningLog);
+      addToast('success', 'Report downloaded', `Statistical report saved for "${record.fileName}".`);
+    },
+    [addToast]
+  );
+
+  const handleDeleteSavedRecord = useCallback(
+    async (recordId: string) => {
+      await deleteStoredDataset(recordId);
+      if (currentUser) {
+        await refreshSavedRecords(currentUser.id);
+      }
+      if (originalDataset?.metadata.id === recordId) {
+        setOriginalDataset(null);
+        setWorkingDataset(null);
+        setCleaningLog([]);
+        setTypeOverrides({});
+      }
+      addToast('info', 'File deleted from library');
+    },
+    [currentUser, refreshSavedRecords, originalDataset, addToast]
   );
 
   const handleFileSelected = useCallback(
@@ -201,17 +408,16 @@ export function App() {
       setIsProcessing(true);
       setUploadError(null);
       try {
-        // Yield briefly so the loading spinner renders cleanly
         await new Promise((resolve) => setTimeout(resolve, 60));
         const { dataset, warnings } = await parseCsvFile(file);
         activateDataset(dataset);
         addToast(
           warnings.length > 0 ? 'warning' : 'success',
-          `Loaded "${file.name}"`,
-          `${dataset.rows.length.toLocaleString()} rows × ${dataset.headers.length} columns analyzed.${warnings.length > 0 ? ` (${warnings.length} parsing notice(s))` : ''}`
+          `Saved & analyzed "${file.name}"`,
+          `${dataset.rows.length.toLocaleString()} rows × ${dataset.headers.length} columns.${warnings.length > 0 ? ` (${warnings.length} notice(s))` : ''}`
         );
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to parse CSV file.';
+        const message = err instanceof Error ? err.message : 'Failed to parse file.';
         setUploadError(message);
         addToast('error', 'Upload failed', message);
       } finally {
@@ -230,8 +436,8 @@ export function App() {
         activateDataset(sample);
         addToast(
           'info',
-          'Sample dataset loaded',
-          'Demonstration retail sales CSV loaded with intentional duplicates and missing values to showcase cleaning.'
+          'Sample dataset loaded & saved',
+          'Demonstration retail sales CSV added to your file library.'
         );
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unable to load sample data.';
@@ -256,6 +462,9 @@ export function App() {
         const next = { ...prev };
         if (type === null) delete next[column];
         else next[column] = type;
+        if (currentUser && originalDataset && workingDataset) {
+          void persistDatasetToLibrary(currentUser, originalDataset, workingDataset, cleaningLog, next);
+        }
         return next;
       });
       addToast(
@@ -263,22 +472,26 @@ export function App() {
         type ? `Column "${column}" set to ${type}` : `Column "${column}" reset to inferred type`
       );
     },
-    [addToast]
+    [addToast, currentUser, originalDataset, workingDataset, cleaningLog, persistDatasetToLibrary]
   );
 
   // Cleaning operations (always operate on workingDataset, never mutate originalDataset)
   const applyCleaning = useCallback(
     (result: { dataset: Dataset; affectedCount: number; logEntry: CleaningLogEntry }) => {
+      const nextLog = [result.logEntry, ...cleaningLog];
       setWorkingDataset(result.dataset);
-      setCleaningLog((prev) => [result.logEntry, ...prev]);
+      setCleaningLog(nextLog);
       setFilterState((prev) => ({ ...prev, page: 1 }));
+      if (currentUser && originalDataset) {
+        void persistDatasetToLibrary(currentUser, originalDataset, result.dataset, nextLog, typeOverrides);
+      }
       addToast(
         result.affectedCount > 0 ? 'success' : 'info',
         result.logEntry.action,
         result.logEntry.description
       );
     },
-    [addToast]
+    [addToast, cleaningLog, currentUser, originalDataset, typeOverrides, persistDatasetToLibrary]
   );
 
   const handleRemoveDuplicates = useCallback(() => {
@@ -322,8 +535,11 @@ export function App() {
     setWorkingDataset(originalDataset);
     setCleaningLog([]);
     setFilterState((prev) => ({ ...prev, columnFilters: {}, page: 1 }));
+    if (currentUser) {
+      void persistDatasetToLibrary(currentUser, originalDataset, originalDataset, [], typeOverrides);
+    }
     addToast('info', 'Reset complete', 'Working copy restored to original uploaded dataset.');
-  }, [originalDataset, addToast]);
+  }, [originalDataset, addToast, currentUser, typeOverrides, persistDatasetToLibrary]);
 
   // Export handlers
   const handleDownloadOriginal = useCallback(() => {
@@ -382,8 +598,37 @@ export function App() {
     setTypeOverrides({});
     setUploadError(null);
     setActivePage('overview');
-    addToast('info', 'Dataset unloaded', 'Workspace memory cleared.');
+    addToast('info', 'Dataset unloaded from view', 'It remains safely saved in My Files.');
   }, [addToast]);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300">
+        <div className="flex items-center gap-2.5 text-sm font-medium">
+          <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+          Loading DataPilot...
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <>
+        <LoginPage
+          hasAdmin={hasAdmin}
+          theme={preferences.theme}
+          onToggleTheme={() =>
+            handleUpdatePreferences({
+              theme: preferences.theme === 'light' ? 'dark' : 'light',
+            })
+          }
+          onAuthenticated={handleAuthenticated}
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -391,7 +636,7 @@ export function App() {
       <input
         ref={headerFileInputRef}
         type="file"
-        accept=".csv,.tsv,text/csv"
+        accept=".csv,.tsv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
         className="hidden"
         aria-hidden="true"
         onChange={(e) => {
@@ -408,7 +653,10 @@ export function App() {
         onClose={() => setSidebarOpen(false)}
         dataset={workingDataset}
         issueCount={analysis?.issues.length ?? 0}
+        savedFileCount={savedRecords.length}
         hasCleaningChanges={cleaningLog.length > 0}
+        currentUser={currentUser}
+        onLogout={handleLogout}
       />
 
       <div className="flex flex-1 flex-col min-w-0">
@@ -428,6 +676,8 @@ export function App() {
             })
           }
           onUploadClick={() => headerFileInputRef.current?.click()}
+          currentUser={currentUser}
+          onLogout={handleLogout}
         />
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
@@ -443,6 +693,20 @@ export function App() {
               onFileSelected={handleFileSelected}
               onLoadSample={handleLoadSample}
               onNavigate={setActivePage}
+            />
+          )}
+
+          {activePage === 'files' && (
+            <MyFilesPage
+              records={savedRecords}
+              activeRecordId={originalDataset?.metadata.id ?? null}
+              onOpenRecord={handleOpenSavedRecord}
+              onDownloadRecordReport={handleDownloadSavedRecordReport}
+              onDeleteRecord={handleDeleteSavedRecord}
+              onFileSelected={handleFileSelected}
+              onLoadSample={handleLoadSample}
+              isProcessing={isProcessing}
+              uploadError={uploadError}
             />
           )}
 
@@ -521,8 +785,18 @@ export function App() {
             />
           )}
 
+          {activePage === 'admin' && currentUser.role === 'admin' && (
+            <AdminPanel
+              onOpenDataset={handleOpenSavedRecord}
+              onDownloadReport={handleDownloadSavedRecordReport}
+              onNotify={(type, title, desc) => addToast(type, title, desc)}
+            />
+          )}
+
           {activePage === 'settings' && (
             <Settings
+              currentUser={currentUser}
+              onLogout={handleLogout}
               preferences={preferences}
               onUpdatePreferences={handleUpdatePreferences}
               recentDatasets={recentDatasets}
