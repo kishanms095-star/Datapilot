@@ -3,7 +3,7 @@
 > **Turn Raw Data Into Smart Decisions.**
 > "Upload your data. Discover insights. Make better decisions."
 
-DataPilot is a modern, browser-based SaaS CSV analytics platform built with **React, TypeScript, Vite, Tailwind CSS, PapaParse, and Recharts**. It transforms raw CSV files into structured statistical insights, data-quality audits, interactive charts, and cleaned downloadable datasets — all directly in your browser with no backend required.
+DataPilot is a modern, browser-based SaaS CSV & Excel analytics platform built with **React, TypeScript, Vite, Tailwind CSS, PapaParse, SheetJS (xlsx), and Recharts**. It transforms raw CSV and Excel files into structured statistical insights, data-quality audits, interactive charts, and cleaned downloadable datasets — all directly in your browser with no backend required.
 
 ---
 
@@ -24,7 +24,9 @@ Business analysts, students, founders, and non-technical teams frequently receiv
 
 ## Key Features
 
-- **CSV File Upload & Validation**: Drag-and-drop or file picker supporting `.csv` files up to **25 MB / 250,000 rows**. Handles empty files, missing headers, duplicate header names, inconsistent row lengths, quoted newlines/commas, UTF-8 BOM, and Unicode characters gracefully.
+- **Login, Sign Up & Admin Console**: Email ID authentication with a minimum 8-character password (salted SHA-256 hashing via Web Crypto API). Includes a one-time **Admin Setup** flow so the owner can configure an Admin account and inspect all registered users, login history (success, failed, sign-up, logout), and uploaded files across the workspace.
+- **Persistent File Library (`My Files`)**: Every uploaded CSV and Excel file (along with its cleaned working copy, cleaning log, and type overrides) is automatically saved in browser IndexedDB under the user's account so previous files and their statistical analysis reports can be reopened anytime.
+- **CSV & Excel Upload & Validation**: Drag-and-drop or file picker supporting `.csv`, `.tsv`, `.xlsx`, and `.xls` files up to **25 MB / 250,000 rows**. Handles empty files, missing headers, duplicate header names, inconsistent row lengths, quoted newlines/commas, UTF-8 BOM, and Unicode characters gracefully.
 - **Automatic Dataset Analysis**: Detects record counts, column types (`numeric`, `categorical`, `date`, `boolean`, `text`, `empty`), ID-like columns, missing values, duplicates, and unique counts. Users can manually inspect and override inferred types.
 - **Statistical Engine**: Computes Sum, Average, Median, Minimum, Maximum, Standard Deviation, IQR outliers, and valid/invalid counts for numeric columns, plus frequency distributions for categorical columns.
 - **Interactive Visualizations (Recharts)**: Bar, Line, Area, Pie, and Numeric Distribution (Histogram) charts with dynamic column selectors, sum/average/count aggregation, tooltips, legends, and smart empty states.
@@ -43,10 +45,11 @@ Business analysts, students, founders, and non-technical teams frequently receiv
 |---|---|
 | Frontend | React 19, TypeScript, Vite 6 |
 | Styling | Tailwind CSS v4, custom CSS transitions |
-| CSV Parsing | PapaParse |
+| CSV & Excel Parsing | PapaParse, SheetJS (`xlsx`) |
 | Charts | Recharts |
 | Icons | Lucide React |
-| Storage | Browser memory (datasets) + `localStorage` (UI preferences & metadata only) |
+| Storage | IndexedDB (users, login logs, uploaded files) + `localStorage` (session ID, UI preferences & metadata) |
+| Security | Web Crypto API (salted SHA-256 password hashing) |
 
 ---
 
@@ -69,19 +72,24 @@ Datapilot/
 │   │   ├── StatCard.tsx
 │   │   └── Toast.tsx
 │   ├── pages/
+│   │   ├── AdminPanel.tsx
 │   │   ├── Analytics.tsx
 │   │   ├── Dashboard.tsx
 │   │   ├── DataExplorer.tsx
 │   │   ├── DataQualityPage.tsx
 │   │   ├── ExportReports.tsx
+│   │   ├── LoginPage.tsx
+│   │   ├── MyFilesPage.tsx
 │   │   └── Settings.tsx
 │   ├── types/
 │   │   └── index.ts
 │   ├── utils/
+│   │   ├── authService.ts
 │   │   ├── csvExporter.ts
 │   │   ├── csvParser.ts
 │   │   ├── dataAnalyzer.ts
 │   │   ├── dataCleaner.ts
+│   │   ├── database.ts
 │   │   └── sampleData.ts
 │   ├── App.tsx
 │   ├── index.css
@@ -130,8 +138,9 @@ npm run preview
 
 ## Privacy & Limits
 
-- All CSV parsing, analysis, cleaning, and exporting happen locally inside your browser.
-- Uploaded file contents are **never** sent to a server or permanently saved to `localStorage`.
+- All accounts, login logs, and uploaded CSV/Excel files are stored locally inside this browser's **IndexedDB** — no data leaves your device.
+- Passwords are salted and hashed with **SHA-256 (Web Crypto API)** and never stored in plaintext.
+- To share login logs across multiple computers/phones over the internet, connect a backend database such as Supabase or Firebase.
 - Processing limits: up to **25 MB** per file and **250,000 rows** (with pagination and chart downsampling automatically active for large datasets).
 
 ---
